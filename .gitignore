@@ -1,0 +1,4 @@
+dist
+pyvenv
+edusync
+.env
