@@ -2,3 +2,4 @@ dist
 pyvenv
 edusync
 .env
+.env.next
