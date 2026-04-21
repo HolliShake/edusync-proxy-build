@@ -29,33 +29,26 @@ def stream_command(command, cwd=None, use_shell=False, env_vars=None):
         return -1
 
 def clone_and_build_repository():
-    load_dotenv()
+    # 1. Load setup script secrets (cloning/pulling variables)
+    load_dotenv('.env')
+    
+    # 2. Load application runtime variables (PORT, NEXTAUTH, etc)
+    if os.path.isfile('.env.next'):
+        load_dotenv('.env.next', override=True)
 
-    github_repo = os.getenv('GITHUB_REPO')
-    pat = os.getenv('PERSONAL_ACCESSTOKEN')
-    branch = os.getenv('BRANCH')
+    github_repo = os.getenv('PY_GITHUB_REPO')
+    pat = os.getenv('PY_PERSONAL_ACCESSTOKEN')
+    branch = os.getenv('PY_BRANCH')
     build_env = os.getenv('ENV')
-    port = os.getenv('PORT', '3001')
-    host = os.getenv('HOST', 'localhost')
-    nextauth_secret = os.getenv('NEXTAUTH_SECRET')
-    session_secret = os.getenv('SESSION_SECRET')
-
-    # Auto-derive NEXTAUTH_URL from HOST+PORT if not explicitly set
-    nextauth_url = os.getenv('NEXTAUTH_URL') or os.getenv('NEXT_AUTH_URL')
-    if not nextauth_url:
-        scheme = 'https' if not host.startswith('localhost') and not host.startswith('127.') else 'http'
-        nextauth_url = f"{scheme}://{host}" if port not in ('80', '443') else f"{scheme}://{host}"
-        print(f"--- NEXTAUTH_URL auto-derived: {nextauth_url} ---\n")
 
     if not github_repo or not pat:
-        print("Error: GITHUB_REPO or PERSONAL_ACCESSTOKEN is missing in the .env file.")
+        print("Error: PY_GITHUB_REPO or PY_PERSONAL_ACCESSTOKEN is missing in the .env file.")
         return
 
     # --- ENVIRONMENT SETUP ---
     custom_env = os.environ.copy()
     custom_env['NODE_OPTIONS'] = '--max_old_space_size=8192'
     custom_env['RAYON_NUM_THREADS'] = '4'
-    custom_env['PORT'] = port
 
     if build_env:
         custom_env['ENV'] = build_env
@@ -179,49 +172,21 @@ def clone_and_build_repository():
         if robocopy_dir(public_src, public_dest):
             print("Copied: public")
 
-    # Copy .env file
-    env_src = os.path.join(repo_name, ".env")
+    # Copy .env.next to the app's .env file
     env_dest = os.path.join(target_app_path, ".env")
-    if os.path.isfile(env_src):
-        shutil.copy2(env_src, env_dest)
-        print("Copied: .env")
-
-    # Inject NEXTAUTH_URL into the copied .env
-    env_keys_to_inject = {}
-    if nextauth_url:
-        env_keys_to_inject['NEXTAUTH_URL'] = nextauth_url
-        # Also set internal URL so server-side NextAuth calls go directly to Node
-        env_keys_to_inject['NEXTAUTH_URL_INTERNAL'] = f'http://localhost:{port}'
-    if nextauth_secret:
-        env_keys_to_inject['NEXTAUTH_SECRET'] = nextauth_secret
-    if session_secret:
-        env_keys_to_inject['SESSION_SECRET'] = session_secret
-    # Always trust the host header since we're behind IIS ARR
-    env_keys_to_inject['NEXTAUTH_TRUST_HOST'] = 'true'
-    env_keys_to_inject['AUTH_TRUST_HOST'] = 'true'
-
-    if env_keys_to_inject:
-        env_file = env_dest if os.path.isfile(env_dest) else None
-        if env_file:
-            with open(env_file, 'r', encoding='utf-8') as f:
-                lines = f.readlines()
-            # Remove existing keys that we're about to inject
-            lines = [l for l in lines if not any(l.startswith(f'{k}=') for k in env_keys_to_inject)]
-            for k, v in env_keys_to_inject.items():
-                lines.append(f'{k}={v}\n')
-                print(f"Injected: {k}={v}")
-            with open(env_file, 'w', encoding='utf-8') as f:
-                f.writelines(lines)
-        else:
-            with open(env_dest, 'w', encoding='utf-8') as f:
-                for k, v in env_keys_to_inject.items():
-                    f.write(f'{k}={v}\n')
-                    print(f"Injected: {k}={v}")
+    if os.path.isfile('.env.next'):
+        shutil.copy2('.env.next', env_dest)
+        print("Copied: .env.next -> .env in target directory")
+    else:
+        env_src = os.path.join(repo_name, ".env")
+        if os.path.isfile(env_src):
+            shutil.copy2(env_src, env_dest)
+            print("Copied: repo .env -> .env in target directory")
 
     print("\nStandalone build files copied successfully!\n")
 
     # --- 6. GENERATE ecosystem.config.js WITH RUNTIME ENV VARS ---
-    # Read the app's .env from the dist folder to get all baked-in vars
+    # Read the app's .env.next or .env from the dist folder
     runtime_env = {}
     if os.path.isfile(env_dest):
         with open(env_dest, 'r', encoding='utf-8') as f:
@@ -231,27 +196,13 @@ def clone_and_build_repository():
                     k, _, v = line.partition('=')
                     runtime_env[k.strip()] = v.strip()
 
-    # Inject variables from local .env.next if it exists
-    env_next_path = os.path.join(".", ".env.next")
-    if os.path.isfile(env_next_path):
-        print(f"--- Fusing variables from {env_next_path} ---")
-        with open(env_next_path, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith('#') and '=' in line:
-                    k, _, v = line.partition('=')
-                    runtime_env[k.strip()] = v.strip()
-
     # Override / inject critical runtime vars
     runtime_env['NODE_ENV'] = 'production'
-    runtime_env['PORT'] = port
-    runtime_env['NEXTAUTH_URL'] = nextauth_url
-    runtime_env['NEXTAUTH_TRUST_HOST'] = 'true'
-    runtime_env['AUTH_TRUST_HOST'] = 'true'
-    if nextauth_secret:
-        runtime_env['NEXTAUTH_SECRET'] = nextauth_secret
-    if session_secret:
-        runtime_env['SESSION_SECRET'] = session_secret
+    # Ensure trust host is there for NextAuth
+    if 'AUTH_TRUST_HOST' not in runtime_env:
+        runtime_env['AUTH_TRUST_HOST'] = 'true'
+    if 'NEXTAUTH_TRUST_HOST' not in runtime_env:
+        runtime_env['NEXTAUTH_TRUST_HOST'] = 'true'
 
     # Build the ecosystem.config.js env block
     env_block_lines = []
@@ -284,7 +235,8 @@ def clone_and_build_repository():
 
     subprocess.run(['pm2', 'delete', 'edusync-ui'], shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    print(f"--- Binding server to port: {port} ---\n")
+    port_to_display = runtime_env.get('PORT', '3001')
+    print(f"--- Binding server to port: {port_to_display} ---\n")
     pm2_command = ['pm2', 'start', 'ecosystem.config.js']
 
     if stream_command(pm2_command, use_shell=True, env_vars=custom_env) != 0:
