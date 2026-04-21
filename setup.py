@@ -3,6 +3,9 @@ import subprocess
 import shutil
 from dotenv import load_dotenv
 
+
+ABSPATH = os.path.abspath(os.path.dirname(__file__))
+
 def stream_command(command, cwd=None, use_shell=False, env_vars=None):
     """Helper function to run a command, stream its output, and return the exit code."""
     try:
@@ -30,11 +33,13 @@ def stream_command(command, cwd=None, use_shell=False, env_vars=None):
 
 def clone_and_build_repository():
     # 1. Load setup script secrets (cloning/pulling variables)
-    load_dotenv('.env')
+    env_path = os.path.join(ABSPATH, '.env')
+    load_dotenv(env_path)
     
     # 2. Load application runtime variables (PORT, NEXTAUTH, etc)
-    if os.path.isfile('.env.next'):
-        load_dotenv('.env.next', override=True)
+    env_next_path = os.path.join(ABSPATH, '.env.next')
+    if os.path.isfile(env_next_path):
+        load_dotenv(env_next_path, override=True)
 
     github_repo = os.getenv('PY_GITHUB_REPO')
     pat = os.getenv('PY_PERSONAL_ACCESSTOKEN')
@@ -66,17 +71,19 @@ def clone_and_build_repository():
     if repo_name.endswith('.git'):
         repo_name = repo_name[:-4]
 
+    repo_dir = os.path.join(ABSPATH, repo_name)
+
     # --- 1. CLONE OR PULL REPOSITORY ---
     auth_url = f"https://{pat}@{repo_path}"
-    if os.path.isdir(repo_name):
+    if os.path.isdir(repo_dir):
         print(f"--- Directory '{repo_name}' already exists. Updating. ---\n")
         
         # Ensure we fetch and checkout the correct branch before pulling
-        stream_command(['git', 'fetch', '--all'], cwd=repo_name, env_vars=custom_env)
+        stream_command(['git', 'fetch', '--all'], cwd=repo_dir, env_vars=custom_env)
         
         if branch:
             print(f"--- Checking out branch '{branch}' ---\n")
-            if stream_command(['git', 'checkout', branch], cwd=repo_name, env_vars=custom_env) != 0:
+            if stream_command(['git', 'checkout', branch], cwd=repo_dir, env_vars=custom_env) != 0:
                 print(f"\nError: Failed to checkout branch {branch}.")
                 return
             
@@ -86,7 +93,7 @@ def clone_and_build_repository():
             print("--- Pulling latest updates for default branch ---\n")
             git_command = ['git', 'pull', auth_url]
             
-        if stream_command(git_command, cwd=repo_name, env_vars=custom_env) != 0:
+        if stream_command(git_command, cwd=repo_dir, env_vars=custom_env) != 0:
             print("\nError: Failed to pull the repository.")
             return
         print("\nRepository updated successfully!\n")
@@ -100,15 +107,15 @@ def clone_and_build_repository():
             
         git_command.extend(['--progress', auth_url])
         
-        if stream_command(git_command, env_vars=custom_env) != 0:
+        if stream_command(git_command, cwd=ABSPATH, env_vars=custom_env) != 0:
             print("\nError: Failed to clone the repository.")
             return
         print("\nRepository cloned successfully!\n")
 
     # --- 2. NEXT.JS ENV FILE SETUP ---
     if build_env:
-        source_env_file = os.path.join(repo_name, f".env.{build_env}")
-        target_env_file = os.path.join(repo_name, ".env")
+        source_env_file = os.path.join(repo_dir, f".env.{build_env}")
+        target_env_file = os.path.join(repo_dir, ".env")
 
         if os.path.isfile(source_env_file):
             shutil.copy(source_env_file, target_env_file)
@@ -117,22 +124,25 @@ def clone_and_build_repository():
     # --- 3 & 4. NPM INSTALL & BUILD ---
     # NPM INSTALL
     print(f"--- Starting npm install in directory: {repo_name} ---\n")
-    if stream_command(['npm', 'install'], cwd=repo_name, use_shell=True, env_vars=custom_env) != 0:
+    if stream_command(['npm', 'install'], cwd=repo_dir, use_shell=True, env_vars=custom_env) != 0:
         print("\nError: npm install failed.")
         return
     print("\nDependencies installed successfully!\n")
 
     # NPM RUN BUILD
     print(f"--- Starting npm run build in directory: {repo_name} ---\n")
-    if stream_command(['npm', 'run', 'prod-build'], cwd=repo_name, use_shell=True, env_vars=custom_env) != 0:
+    if stream_command(['npm', 'run', 'prod-build'], cwd=repo_dir, use_shell=True, env_vars=custom_env) != 0:
         print("\nError: npm run build failed.")
         return
     print("\nNext.js application built successfully!\n")
 
     # --- 5. COPY STANDALONE BUILD TO ./dist/EdusyncUI ---
-    dist_dir = os.path.join(".", "dist")
+    dist_dir = os.path.join(ABSPATH, "dist")
     target_app_path = os.path.join(dist_dir, "EdusyncUI")
-    standalone_dir = os.path.join(repo_name, ".next", "standalone")
+    
+    # Next.js standalone outputs the actual runnable app inside a subdirectory named after the app/repo.
+    # We want to copy everything inside `edusync/.next/standalone/edusync` directly to `dist/EdusyncUI`
+    standalone_dir = os.path.join(repo_dir, ".next", "standalone", repo_name)
 
     if not os.path.isdir(standalone_dir):
         print(f"Error: Standalone build folder not found at '{standalone_dir}'.")
@@ -165,32 +175,38 @@ def clone_and_build_repository():
 
     # Copy the standalone output (includes server.js, minimal node_modules, etc.)
     if robocopy_dir(standalone_dir, target_app_path):
-        print("Copied: .next/standalone")
+        print("Copied: .next/standalone/repo_name")
     else:
         print("Error: Failed to copy standalone build.")
         return
 
     # Copy static assets into .next/static (not included in standalone output)
-    static_src = os.path.join(repo_name, ".next", "static")
-    static_dest = os.path.join(target_app_path, ".next", "static")
+    static_src = os.path.join(repo_dir, ".next", "static")
+    
+    # Since we copied the inner `standalone/repo_name` directly into `target_app_path`,
+    # the server.js is right inside `target_app_path`.
+    standalone_server_dir = target_app_path
+        
+    static_dest = os.path.join(standalone_server_dir, ".next", "static")
     if os.path.isdir(static_src):
         if robocopy_dir(static_src, static_dest):
             print("Copied: .next/static")
 
     # Copy public folder
-    public_src = os.path.join(repo_name, "public")
-    public_dest = os.path.join(target_app_path, "public")
+    public_src = os.path.join(repo_dir, "public")
+    public_dest = os.path.join(standalone_server_dir, "public")
     if os.path.isdir(public_src):
         if robocopy_dir(public_src, public_dest):
             print("Copied: public")
 
     # Copy .env.next to the app's .env file
-    env_dest = os.path.join(target_app_path, ".env")
-    if os.path.isfile('.env.next'):
-        shutil.copy2('.env.next', env_dest)
+    env_dest = os.path.join(standalone_server_dir, ".env")
+    env_next_path = os.path.join(ABSPATH, '.env.next')
+    if os.path.isfile(env_next_path):
+        shutil.copy2(env_next_path, env_dest)
         print("Copied: .env.next -> .env in target directory")
     else:
-        env_src = os.path.join(repo_name, ".env")
+        env_src = os.path.join(repo_dir, ".env")
         if os.path.isfile(env_src):
             shutil.copy2(env_src, env_dest)
             print("Copied: repo .env -> .env in target directory")
@@ -225,11 +241,14 @@ def clone_and_build_repository():
 
     env_block = ',\n'.join(env_block_lines)
 
+    # Determine exactly where server.js will be running
+    server_js_path = os.path.join(standalone_server_dir, "server.js").replace('\\', '/')
+
     ecosystem_content = f"""module.exports = {{
   apps: [
     {{
       name: "edusync-ui",
-      script: "./dist/EdusyncUI/server.js",
+      script: "{server_js_path}",
       env: {{
 {env_block}
       }},
@@ -237,7 +256,7 @@ def clone_and_build_repository():
   ]
 }};
 """
-    ecosystem_path = os.path.join(".", "ecosystem.config.js")
+    ecosystem_path = os.path.join(ABSPATH, "ecosystem.config.js")
     with open(ecosystem_path, 'w', encoding='utf-8') as f:
         f.write(ecosystem_content)
     print("Generated: ecosystem.config.js with runtime environment variables\n")
@@ -247,9 +266,11 @@ def clone_and_build_repository():
 
     subprocess.run(['pm2', 'delete', 'edusync-ui'], shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    ecosystem_path = os.path.join(ABSPATH, "ecosystem.config.js")
+
     port_to_display = runtime_env.get('PORT', '3001')
     print(f"--- Binding server to port: {port_to_display} ---\n")
-    pm2_command = ['pm2', 'start', 'ecosystem.config.js']
+    pm2_command = ['pm2', 'start', ecosystem_path]
 
     if stream_command(pm2_command, use_shell=True, env_vars=custom_env) != 0:
         print("\nError: Failed to start PM2.")
