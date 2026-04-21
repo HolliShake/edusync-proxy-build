@@ -69,10 +69,22 @@ def clone_and_build_repository():
     # --- 1. CLONE OR PULL REPOSITORY ---
     auth_url = f"https://{pat}@{repo_path}"
     if os.path.isdir(repo_name):
-        print(f"--- Directory '{repo_name}' already exists. Pulling latest updates. ---\n")
-        git_command = ['git', 'pull', auth_url]
+        print(f"--- Directory '{repo_name}' already exists. Updating. ---\n")
+        
+        # Ensure we fetch and checkout the correct branch before pulling
+        stream_command(['git', 'fetch', '--all'], cwd=repo_name, env_vars=custom_env)
+        
         if branch:
-            git_command.append(branch)
+            print(f"--- Checking out branch '{branch}' ---\n")
+            if stream_command(['git', 'checkout', branch], cwd=repo_name, env_vars=custom_env) != 0:
+                print(f"\nError: Failed to checkout branch {branch}.")
+                return
+            
+            print(f"--- Pulling latest updates for '{branch}' ---\n")
+            git_command = ['git', 'pull', auth_url, branch]
+        else:
+            print("--- Pulling latest updates for default branch ---\n")
+            git_command = ['git', 'pull', auth_url]
             
         if stream_command(git_command, cwd=repo_name, env_vars=custom_env) != 0:
             print("\nError: Failed to pull the repository.")
